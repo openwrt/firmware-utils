@@ -575,6 +575,7 @@ int main(int argc, char *argv[])
 	struct firmware_file *file;
 	struct firmware_file *core_file = NULL;
 	struct stat attr;
+	time_t mtime;
 	static const char *optstr = "e:v:b:c:m:d:i:o:r:t:x:h";
 	const char *capwap_version = "undefined";
 	const char *separator = " | ";
@@ -644,9 +645,10 @@ int main(int argc, char *argv[])
 			if (stat(optarg, &attr))
 				error("Stat failed on %s\n", optarg);
 
+			mtime = attr.st_mtime;
 			strftime(fw.files[fw.files_count].header.date,
 				 DATE_SIZE - 1, "%Y-%m-%d %H:%M:%S",
-				 localtime(&attr.st_mtime));
+				 localtime(&mtime));
 
 			strncpy(fw.files[fw.files_count].filepath, optarg,
 				PATH_MAX - 1);
