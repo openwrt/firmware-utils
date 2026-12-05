@@ -8,11 +8,7 @@
 #include <sys/types.h>
 #include <string.h>
 #include <unistd.h>
-#if defined(__linux__)
 #include <endian.h>
-#else
-#include <sys/endian.h>
-#endif
 
 #define szbuf 32768
 
