@@ -82,6 +82,11 @@ enum soft_ver_type {
 	SOFT_VER_TYPE_TEXT = 1,
 };
 
+enum safeloader_layout {
+	SAFELOADER_LAYOUT_STANDARD,
+	SAFELOADER_LAYOUT_CLOUD_METADATA,
+};
+
 /** Firmware layout description */
 struct device_info {
 	const char *id;
@@ -100,6 +105,8 @@ struct device_info {
 	const char *first_sysupgrade_partition;
 	const char *last_sysupgrade_partition;
 	struct factory_partition_names partition_names;
+	enum safeloader_layout layout;
+	const char *fw_type;
 };
 
 #define SOFT_VER_TEXT(_t) {.type = SOFT_VER_TYPE_TEXT, .text = _t}
@@ -178,6 +185,7 @@ struct safeloader_image_info {
 	(SAFELOADER_PREAMBLE_SIZE + SAFELOADER_QNEW_HEADER_SIZE + SAFELOADER_HEADER_SIZE)
 
 #define SAFELOADER_PAYLOAD_TABLE_SIZE	0x800
+#define SAFELOADER_CLOUD_ENTRY_SIZE	0x2c
 
 static const uint8_t jffs2_eof_mark[4] = {0xde, 0xad, 0xc0, 0xde};
 
@@ -3542,6 +3550,23 @@ static struct device_info boards[] = {
 		.last_sysupgrade_partition = "file-system"
 	},
 
+	/** Firmware layout for the TP-Link Archer A20 v1 (Cloud metadata container) */
+	{
+		.id = "ARCHER-A20-V1",
+		.support_list =
+			"SupportList:\n"
+			"{product_name:Archer A20,product_ver:1.0.0,special_id:55530000}\n"
+			"{product_name:Archer A20,product_ver:1.0.0,special_id:45550000}\n"
+			"{product_name:Archer A20,product_ver:1.0.0,special_id:43410000}\n"
+			"{product_name:Archer A20,product_ver:1.0.0,special_id:4A500000}",
+		.soft_ver = SOFT_VER_TEXT(
+			"soft_ver:1.1.4 Build 20231011 rel.36819\n"
+			"fw_id:A7D60F47860DD6B33E656A83BD952DD0\n"
+			"cfg_ver:C40002.0.0V1.0.0P1\n"),
+		.layout = SAFELOADER_LAYOUT_CLOUD_METADATA,
+		.fw_type = "Cloud",
+	},
+
 	{}
 };
 
@@ -3856,6 +3881,99 @@ static void put_md5(uint8_t *md5, uint8_t *buffer, unsigned int len) {
 	MD5_Final(md5, &ctx);
 }
 
+/** Writes one binary metadata entry into a Cloud container table */
+static void put_cloud_partition_entry(uint8_t *table, size_t offset,
+		const char *name, const void *data, size_t size, size_t next_offset)
+{
+	size_t name_len = strlen(name);
+	size_t data_offset = offset + SAFELOADER_CLOUD_ENTRY_SIZE;
+
+	if (name_len > 32)
+		error(1, 0, "cloud partition name too long: %s", name);
+	if (offset > UINT32_MAX || data_offset > UINT32_MAX ||
+	    next_offset > UINT32_MAX || size > UINT32_MAX)
+		error(1, 0, "cloud partition table overflow");
+
+	memset(table + offset, 0, SAFELOADER_CLOUD_ENTRY_SIZE);
+	memcpy(table + offset, name, name_len);
+	put32(table + offset + 0x20, (uint32_t)data_offset);
+	put32(table + offset + 0x24, (uint32_t)next_offset);
+	put32(table + offset + 0x28, (uint32_t)size);
+	memcpy(table + data_offset, data, size);
+}
+
+/** Generates a Cloud metadata factory image from a complete image */
+static void build_cloud_image(const char *output, const char *input,
+		struct device_info *info, const char *fw_type)
+{
+	if (info->soft_ver.type != SOFT_VER_TYPE_TEXT || !info->soft_ver.text)
+		error(1, 0, "board %s has no cloud soft-version string", info->id);
+	if (!info->support_list)
+		error(1, 0, "board %s has no cloud support list", info->id);
+
+	set_partition_names(info);
+
+	const char *type = fw_type ? fw_type : info->fw_type;
+	char fw_type_line[SAFELOADER_HEADER_SIZE];
+	int fw_type_len;
+
+	if (!type || !*type)
+		error(1, 0, "no cloud fw-type specified");
+
+	fw_type_len = snprintf(fw_type_line, sizeof(fw_type_line),
+		"fw-type:%s\n", type);
+	if (fw_type_len < 0 || (size_t)fw_type_len >= sizeof(fw_type_line))
+		error(1, 0, "cloud fw-type string too long");
+
+	size_t support_len = strlen(info->support_list);
+	size_t soft_ver_len = strlen(info->soft_ver.text);
+	size_t support_entry_size = SAFELOADER_CLOUD_ENTRY_SIZE + support_len;
+	size_t soft_ver_entry_size = SAFELOADER_CLOUD_ENTRY_SIZE + soft_ver_len;
+	size_t table_len = support_entry_size + soft_ver_entry_size;
+
+	struct image_partition_entry payload = read_file("payload", input, false, NULL);
+	uint64_t total_len64 = (uint64_t)SAFELOADER_PAYLOAD_OFFSET +
+		table_len + payload.size;
+
+	if (total_len64 > UINT32_MAX)
+		error(1, 0, "cloud image too large");
+
+	size_t total_len = total_len64;
+	uint8_t *image = calloc(1, total_len);
+	if (!image)
+		error(1, errno, "malloc");
+
+	put32(image, (uint32_t)total_len);
+	memcpy(image + SAFELOADER_PREAMBLE_SIZE, fw_type_line, fw_type_len);
+
+	uint8_t *table = image + SAFELOADER_PAYLOAD_OFFSET;
+	put_cloud_partition_entry(table, 0, info->partition_names.support_list,
+		info->support_list, support_len, support_entry_size);
+	put_cloud_partition_entry(table, support_entry_size,
+		info->partition_names.soft_ver, info->soft_ver.text,
+		soft_ver_len, 0);
+	memcpy(table + table_len, payload.data, payload.size);
+
+	/*
+	 * The stock header reserves a 0x80-byte RSA signature area at 0x130.
+	 * It is left zero for unsigned images and is covered by the salted
+	 * MD5 below like the rest of the header.
+	 */
+	put_md5(image + 0x04, image + SAFELOADER_PREAMBLE_SIZE,
+		total_len - SAFELOADER_PREAMBLE_SIZE);
+
+	FILE *file = fopen(output, "wb");
+	if (!file)
+		error(1, errno, "unable to open output file");
+
+	if (fwrite(image, total_len, 1, file) != 1)
+		error(1, errno, "unable to write output file");
+
+	fclose(file);
+	free(image);
+	free_image_partition(&payload);
+}
+
 
 /**
    Generates the firmware image in factory format
@@ -4096,6 +4214,8 @@ static void usage(const char *argv0) {
 		"  -B <board>      create image for the board specified with <board>\n"
 		"  -k <file>       read kernel image from the file <file>\n"
 		"  -r <file>       read rootfs image from the file <file>\n"
+		"  -w <file>       wrap an existing image into a Cloud metadata container\n"
+		"  -f <type>       override the Cloud metadata image fw-type\n"
 		"  -o <file>       write output to the file <file>\n"
 		"  -V <rev>        sets the revision number to <rev>\n"
 		"  -j              add jffs2 end-of-filesystem markers\n"
@@ -4606,6 +4726,7 @@ static void convert_firmware(const char *input, const char *output)
 
 int main(int argc, char *argv[]) {
 	const char *info_image = NULL, *board = NULL, *kernel_image = NULL, *rootfs_image = NULL, *output = NULL;
+	const char *wrap_image = NULL, *fw_type = NULL;
 	const char *extract_image = NULL, *output_directory = NULL, *convert_image = NULL;
 	bool add_jffs2_eof = false, sysupgrade = false;
 	unsigned rev = 0;
@@ -4615,7 +4736,7 @@ int main(int argc, char *argv[]) {
 	while (true) {
 		int c;
 
-		c = getopt(argc, argv, "i:B:k:r:o:V:jSh:x:d:z:");
+		c = getopt(argc, argv, "i:B:k:r:w:f:o:V:jSh:x:d:z:");
 		if (c == -1)
 			break;
 
@@ -4634,6 +4755,14 @@ int main(int argc, char *argv[]) {
 
 		case 'r':
 			rootfs_image = optarg;
+			break;
+
+		case 'w':
+			wrap_image = optarg;
+			break;
+
+		case 'f':
+			fw_type = optarg;
 			break;
 
 		case 'o':
@@ -4686,7 +4815,26 @@ int main(int argc, char *argv[]) {
 		if (!output)
 			error(1, 0, "Can not convert a factory/oem image into sysupgrade image without output file. Use -o <file>");
 		convert_firmware(convert_image, output);
+	} else if (wrap_image) {
+		if (!board)
+			error(1, 0, "no board has been specified");
+		if (!output)
+			error(1, 0, "no output filename has been specified");
+		if (kernel_image || rootfs_image)
+			error(1, 0, "-w cannot be combined with -k or -r");
+		if (add_jffs2_eof || sysupgrade)
+			error(1, 0, "-w cannot be combined with -j or -S");
+
+		info = find_board(board);
+		if (info == NULL)
+			error(1, 0, "unsupported board %s", board);
+		if (info->layout != SAFELOADER_LAYOUT_CLOUD_METADATA)
+			error(1, 0, "board %s does not support Cloud metadata images", board);
+
+		build_cloud_image(output, wrap_image, info, fw_type);
 	} else {
+		if (fw_type)
+			error(1, 0, "-f is only valid with -w");
 		if (!board)
 			error(1, 0, "no board has been specified");
 		if (!kernel_image)
