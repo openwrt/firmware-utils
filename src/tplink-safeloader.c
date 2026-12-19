@@ -4012,7 +4012,12 @@ static void build_image(const char *output,
 		if (!sysupgrade)
 			file_system_partition->base = ALIGN(firmware_partition->base + kernel.st_size, 0x10000);
 
-		file_system_partition->size = firmware_partition->size - file_system_partition->base;
+		uint32_t rootfs_offset = file_system_partition->base - firmware_partition->base;
+
+		if (rootfs_offset >= firmware_partition->size)
+			error(1, 0, "no room for the file system after the kernel");
+
+		file_system_partition->size = firmware_partition->size - rootfs_offset;
 
 		os_image_partition->name = info->partition_names.os_image;
 
