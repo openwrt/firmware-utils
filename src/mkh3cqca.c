@@ -103,6 +103,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "cannot read %s: %s\n", in, strerror(errno));
 		return EXIT_FAILURE;
 	}
+	/* Leave room for the header and up to three padding bytes. */
+	if ((unsigned long)size > UINT32_MAX - HDR_LEN - 3) {
+		fprintf(stderr, "%s is too large\n", in);
+		fclose(f);
+		return EXIT_FAILURE;
+	}
 	fit_len = size;
 	payload_len = (fit_len + 3) & ~3;
 	total = HDR_LEN + payload_len;
