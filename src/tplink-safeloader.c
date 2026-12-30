@@ -3458,7 +3458,7 @@ static struct device_info boards[] = {
 		.first_sysupgrade_partition = "os-image",
 		.last_sysupgrade_partition = "file-system"
 	},
-	/** Firmware layout for the RE650 V2 (8MB Flash)*/
+	/** Firmware layout for the RE650 V2 and RE655 V2 (8MB Flash) */
 	{
 		.id     = "RE650-V2",
 		.vendor = "",
@@ -3470,7 +3470,8 @@ static struct device_info boards[] = {
 			"{product_name:RE650,product_ver:2.0.0,special_id:41550000}\n"
 			"{product_name:RE650,product_ver:2.0.0,special_id:43410000}\n"
 			"{product_name:RE650,product_ver:2.0.0,special_id:41530000}\n"
-			"{product_name:RE650,product_ver:2.0.0,special_id:55530000}\n",
+			"{product_name:RE650,product_ver:2.0.0,special_id:55530000}\n"
+			"{product_name:RE655,product_ver:2.0.0,special_id:45550000}\n",
 		.part_trail = 0x00,
 		/* For RE650 v2, soft ver is required, otherwise OEM install doesn't work */
 		.soft_ver = SOFT_VER_TEXT("soft_ver:2.0.0\n"),
